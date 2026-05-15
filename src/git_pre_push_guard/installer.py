@@ -16,7 +16,9 @@ DEFAULT_HOOKS_DIR = Path.home() / ".config" / "git-pre-push-guard" / "hooks"
 
 SHIM = """#!/usr/bin/env sh
 # Installed by git-pre-push-guard. Do not edit.
-exec git-pre-push-guard hook "$@"
+# Note: `hook` reads push refs from stdin and takes no positional args, so we
+# deliberately drop the <remote> <url> argv that git passes to pre-push.
+exec git-pre-push-guard hook
 """
 
 
