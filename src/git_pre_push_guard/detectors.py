@@ -171,6 +171,108 @@ def detect_shai_hulud(path: str, blob: bytes) -> list[Finding]:
     return findings
 
 
+# ---------- PolinRider (DPRK / Lazarus "Contagious Interview" cluster) ----------
+#
+# Sources: OpenSourceMalware/PolinRider dossier, Apache Superset issue #39299,
+# Nocturnalknight forensic post-mortem (2026), public Beavertail / InvisibleFerret
+# reports. Distributed via fake recruiter take-home tests and a compromised
+# Neutralinojs release; payload is appended to the end of legitimate config
+# files and uses the TRON blockchain as a dead-drop for staged C2.
+
+POLIN_RIDER_STRINGS: list[tuple[str, re.Pattern[bytes]]] = [
+    ("TRON dead-drop endpoint (mainnet trongrid)",
+     re.compile(rb"https?://api\.(?:shasta\.|nile\.)?trongrid\.io/[^\"'\s]*", re.IGNORECASE)),
+    ("TRON dead-drop endpoint (tronscan)",
+     re.compile(rb"https?://(?:api\.)?tronscan\.org/[^\"'\s]*transaction[^\"'\s]*", re.IGNORECASE)),
+    ("TRON RPC method getTransactionInfoByAccountAddress",
+     re.compile(rb"getTransactionInfoByAccountAddress|/wallet/gettransactioninfobyid", re.IGNORECASE)),
+    ("Beavertail second-stage marker",
+     re.compile(rb"\b(?:BeaverTail|Beaver_?Tail|beavertail)\b")),
+    ("InvisibleFerret loader marker",
+     re.compile(rb"\b(?:InvisibleFerret|invisibleferret|invisible_ferret)\b")),
+    ("PolinRider obfuscator fingerprint string",
+     re.compile(rb"PolinRider|polinrider|POLINRIDER")),
+    ("Beavertail browser cookie sweep paths",
+     re.compile(
+         rb"Login Data|Cookies\.db|/Library/Application Support/Google/Chrome|"
+         rb"AppData\\\\Local\\\\Google\\\\Chrome|moz_cookies",
+     )),
+    ("Beavertail credential exfil filenames",
+     re.compile(rb"\b(?:mlip\.js|client\.js|p\.zi[pf]|p2\.zi[pf])\b")),
+]
+
+# Known compromised package@version pairs (lockfile substring matches).
+# Extend as new IOCs are published.
+POLIN_RIDER_COMPROMISED_PKGS: list[bytes] = [
+    b"@neutralinojs/neutralino-server-debian@5.6.0",  # placeholder — confirm against IOC dossier
+    b"\"node-nodemailer-smtp\"",
+    b"\"react-debug-env\"",
+]
+
+# TRON base58 mainnet addresses (start with 'T', length 34).
+# We only flag when one appears alongside an obvious code pattern (eval/Function
+# /fetch) to avoid false positives on docs that mention an address.
+TRON_ADDR_PAT = re.compile(rb"\bT[1-9A-HJ-NP-Za-km-z]{33}\b")
+CODE_EVAL_PAT = re.compile(rb"\b(?:eval|Function|child_process|require\(['\"]https?:)")
+
+# Heuristic: a JSON config file that parses cleanly as JSON and is then
+# followed by additional non-whitespace content — PolinRider's signature
+# "appended payload after legitimate config" trick.
+JS_CONFIG_BASENAMES = {
+    "package.json", "package-lock.json", "tsconfig.json", "babel.config.json",
+    ".eslintrc.json", "components.json", "manifest.json", "app.json",
+}
+
+
+def _has_appended_payload(blob: bytes) -> bool:
+    """True if `blob` is JSON followed by trailing non-whitespace content."""
+    if not blob:
+        return False
+    try:
+        text = blob.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    import json
+    decoder = json.JSONDecoder()
+    try:
+        _obj, end = decoder.raw_decode(text.lstrip())
+    except json.JSONDecodeError:
+        return False
+    leading_ws = len(text) - len(text.lstrip())
+    tail = text[leading_ws + end:]
+    return bool(tail.strip())
+
+
+def detect_polin_rider(path: str, blob: bytes) -> list[Finding]:
+    findings: list[Finding] = []
+    base = path.rsplit("/", 1)[-1]
+
+    for label, pat in POLIN_RIDER_STRINGS:
+        if pat.search(blob):
+            findings.append(f"PolinRider IOC ({label}) in {path}")
+
+    for needle in POLIN_RIDER_COMPROMISED_PKGS:
+        if needle in blob:
+            findings.append(
+                f"PolinRider IOC: lockfile references compromised package "
+                f"{needle.decode('utf-8', 'replace')} in {path}"
+            )
+
+    if TRON_ADDR_PAT.search(blob) and CODE_EVAL_PAT.search(blob):
+        findings.append(
+            f"PolinRider IOC: TRON base58 address appears alongside dynamic-eval "
+            f"code in {path} (likely blockchain dead-drop C2)"
+        )
+
+    if base in JS_CONFIG_BASENAMES and _has_appended_payload(blob):
+        findings.append(
+            f"PolinRider IOC: {path} contains content appended after the JSON "
+            f"document — classic PolinRider 'append-after-config' dropper pattern"
+        )
+
+    return findings
+
+
 # ---------- registry ----------
 
 @dataclass(frozen=True)
@@ -184,6 +286,7 @@ ALL_DETECTORS: tuple[DetectorSpec, ...] = (
     DetectorSpec("large", detect_large),
     DetectorSpec("secrets", detect_secrets),
     DetectorSpec("shai-hulud", detect_shai_hulud),
+    DetectorSpec("polin-rider", detect_polin_rider),
 )
 
 

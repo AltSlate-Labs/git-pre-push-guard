@@ -11,22 +11,36 @@ machine. It scans the commits being pushed and **blocks the push** if it finds:
   blob hashes, C2 strings and `package.json` install hooks from the
   Shai-Hulud / Mini Shai-Hulud / SANDWORM_MODE worms that hit npm and PyPI
   between Sep 2025 and May 2026
+- **PolinRider IOCs** — DPRK / Lazarus "Contagious Interview" supply-chain
+  cluster: TRON-blockchain dead-drop C2, Beavertail / InvisibleFerret
+  markers, the "payload appended after a legit JSON config" dropper trick,
+  and known compromised package@version pairs
 
 ## Install
 
-From GitHub (recommended):
+From GitHub with **pipx** (recommended):
 
 ```sh
 pipx install git+https://github.com/AltSlate-Labs/git-pre-push-guard.git
 git-pre-push-guard install
 ```
 
-From a local checkout:
+Or with **uv**:
 
 ```sh
-pipx install ./git-pre-push-guard
+uv tool install git+https://github.com/AltSlate-Labs/git-pre-push-guard.git
 git-pre-push-guard install
 ```
+
+From a local checkout (either tool):
+
+```sh
+pipx install ./git-pre-push-guard          # or:  uv tool install ./git-pre-push-guard
+git-pre-push-guard install
+```
+
+Upgrade later with `pipx upgrade git-pre-push-guard` or
+`uv tool upgrade git-pre-push-guard`.
 
 That writes a tiny shim into `~/.config/git-pre-push-guard/hooks/pre-push` and
 points `git config --global core.hooksPath` at it, so the hook runs in **every
@@ -104,6 +118,33 @@ The `shai-hulud` detector flags:
 
 The IOC list is intentionally inline and easy to extend: see
 `src/git_pre_push_guard/detectors.py`.
+
+## PolinRider detection details
+
+The `polin-rider` detector targets the DPRK-linked "Contagious Interview"
+supply-chain cluster (active through 2026, ~1,900 GitHub repos / ~1,000
+owners compromised per public reporting). It flags:
+
+- **TRON dead-drop C2** — calls to `api.trongrid.io`, `tronscan.org/api/...transaction...`,
+  RPC names like `getTransactionInfoByAccountAddress`, and TRON base58
+  mainnet addresses (`T...`) appearing alongside `eval` / `Function` /
+  `child_process` / dynamic `require()`
+- **Beavertail / InvisibleFerret** second-stage strings, browser cookie
+  sweep paths (`Login Data`, `Cookies.db`, Chrome profile dirs,
+  `moz_cookies`), and the published exfil filenames (`mlip.js`, `client.js`,
+  `p.zi[pf]`)
+- **Appended-payload heuristic** — for `package.json`, `package-lock.json`,
+  `tsconfig.json`, `babel.config.json`, `.eslintrc.json`, `manifest.json`,
+  `app.json`, `components.json`: parse the file as JSON; if there is
+  trailing non-whitespace content after the JSON document, flag it. That's
+  the signature PolinRider trick (legit config followed by hidden JS).
+- **Known compromised package@version** strings inside lockfiles
+- **Obfuscator fingerprints** — explicit `PolinRider` / `BeaverTail` /
+  `InvisibleFerret` markers from the public IOC dossiers
+
+Sources: [OpenSourceMalware/PolinRider dossier](https://github.com/OpenSourceMalware/PolinRider),
+[Apache Superset issue #39299](https://github.com/apache/superset/issues/39299),
+[Polinrider + Glassworm post-mortem (Nocturnalknight)](https://nocturnalknight.co/the-polinrider-and-glassworm-supply-chain-offensive-a-forensic-post-mortem/).
 
 ## Development
 

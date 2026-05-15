@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "git-pre-push-guard"
-version = "0.1.0"
-description = "Pre-push git hook that blocks junk files, secrets, large blobs, and Shai-Hulud-family supply-chain worm IOCs."
+version = "0.2.0"
+description = "Pre-push git hook that blocks junk files, secrets, large blobs, and supply-chain worm IOCs (Shai-Hulud family + PolinRider)."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [{ name = "AltSlate Labs" }]
-keywords = ["git", "hook", "security", "supply-chain", "shai-hulud"]
+keywords = ["git", "hook", "security", "supply-chain", "shai-hulud", "polinrider"]
 
 [project.scripts]
 git-pre-push-guard = "git_pre_push_guard.cli:main"
