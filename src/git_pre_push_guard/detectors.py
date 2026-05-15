@@ -273,6 +273,125 @@ def detect_polin_rider(path: str, blob: bytes) -> list[Finding]:
     return findings
 
 
+# ---------- Glassworm (VS Code auto-task + JS-disguised-as-asset) ----------
+#
+# Glassworm ships its loader as a "font" / image / binary asset (e.g.
+# public/fonts/fa-solid-400.woff2) that's actually JavaScript padded with
+# leading whitespace, then triggers it via a hidden VS Code task with
+# runOn: folderOpen and task.allowAutomaticTasks: true so the IDE executes
+# `node ./public/fonts/fa-solid-400.woff2` silently when the project opens.
+#
+# Sources: aikido.dev "Glassworm Returns" (Mar 2026), winbuzzer Glassworm
+# disclosure (Mar 2026), Nocturnalknight Polinrider+Glassworm post-mortem.
+
+# Magic bytes for legitimate binary assets we expect at common extensions.
+# A file with one of these extensions whose bytes don't start with the magic
+# (after stripping whitespace) is highly suspicious.
+ASSET_MAGIC: dict[str, tuple[bytes, ...]] = {
+    "woff":  (b"wOFF",),
+    "woff2": (b"wOF2",),
+    "ttf":   (b"\x00\x01\x00\x00", b"true", b"OTTO"),
+    "otf":   (b"OTTO", b"\x00\x01\x00\x00"),
+    "eot":   tuple(),  # EOT has no consistent leading magic; skip
+    "png":   (b"\x89PNG\r\n\x1a\n",),
+    "jpg":   (b"\xff\xd8\xff",),
+    "jpeg":  (b"\xff\xd8\xff",),
+    "gif":   (b"GIF87a", b"GIF89a"),
+    "webp":  (b"RIFF",),
+    "ico":   (b"\x00\x00\x01\x00",),
+    "mp4":   (b"\x00\x00\x00", ),  # ftyp box; weak but ok as a sanity check
+    "wasm":  (b"\x00asm",),
+}
+
+JS_LIKE_HINT = re.compile(
+    rb"\b(?:require|module\.exports|process\.env|child_process|eval|Function|"
+    rb"global\[|Buffer\.from|String\.fromCharCode|atob|fetch\()",
+)
+
+
+def _looks_like_js(blob: bytes) -> bool:
+    """Heuristic: blob is mostly ASCII text and contains JS-ish tokens."""
+    sample = blob[:8192]
+    if not sample:
+        return False
+    # Strip leading whitespace — Glassworm pads heavily.
+    stripped = sample.lstrip(b" \t\r\n")
+    if not stripped:
+        # All-whitespace file — suspicious in its own right when the extension
+        # claims to be a binary asset, but let _detect_glassworm decide.
+        return True
+    # Mostly printable ASCII?
+    printable = sum(32 <= b < 127 or b in (9, 10, 13) for b in stripped)
+    if printable / max(1, len(stripped)) < 0.85:
+        return False
+    return bool(JS_LIKE_HINT.search(stripped))
+
+
+def _detect_disguised_asset(path: str, blob: bytes) -> list[Finding]:
+    """Asset extension but content isn't the expected binary magic."""
+    base = path.rsplit("/", 1)[-1].lower()
+    if "." not in base:
+        return []
+    ext = base.rsplit(".", 1)[1]
+    expected = ASSET_MAGIC.get(ext)
+    if expected is None:
+        return []
+    head = blob.lstrip(b" \t\r\n")[:16]
+    if expected and any(head.startswith(m) for m in expected):
+        return []
+    if not expected:
+        return []
+    if _looks_like_js(blob):
+        return [
+            f"Glassworm IOC: {path} has .{ext} extension but contains JavaScript "
+            f"(disguised payload — typically auto-run by a hidden VS Code task)"
+        ]
+    return []
+
+
+# Suspicious VS Code task patterns: hidden + auto-run + executes a file from
+# an asset/font directory.
+VSCODE_RUN_ON_FOLDER_OPEN = re.compile(rb'"runOn"\s*:\s*"folderOpen"')
+VSCODE_HIDE_TRUE = re.compile(rb'"hide"\s*:\s*true')
+VSCODE_ALLOW_AUTO = re.compile(rb'"task\.allowAutomaticTasks"\s*:\s*true')
+VSCODE_NODE_ASSET_EXEC = re.compile(
+    rb'"command"\s*:\s*"[^"]*\bnode\s+[^"]*\b'
+    rb'(?:public/fonts|assets|static|images|img|fonts|public/static)/[^"]*'
+    rb'\.(?:woff2?|ttf|otf|eot|png|jpe?g|gif|webp|ico|svg|wasm|mp4|bin|dat)',
+    re.IGNORECASE,
+)
+
+
+def detect_glassworm(path: str, blob: bytes) -> list[Finding]:
+    findings: list[Finding] = []
+    base = path.rsplit("/", 1)[-1]
+
+    findings.extend(_detect_disguised_asset(path, blob))
+
+    if base == "tasks.json" or path.endswith("/.vscode/tasks.json"):
+        if VSCODE_NODE_ASSET_EXEC.search(blob):
+            findings.append(
+                f"Glassworm IOC: {path} runs `node` against a file in an "
+                f"asset directory — classic 'JS disguised as font/image' loader"
+            )
+        # Hidden + auto-run is itself dangerous regardless of the command.
+        if VSCODE_RUN_ON_FOLDER_OPEN.search(blob) and VSCODE_HIDE_TRUE.search(blob):
+            findings.append(
+                f"Glassworm IOC: {path} defines a hidden task that runs on "
+                f"folderOpen (auto-executes silently when VS Code opens the project)"
+            )
+
+    if base == "settings.json" or path.endswith("/.vscode/settings.json"):
+        if VSCODE_ALLOW_AUTO.search(blob):
+            findings.append(
+                f"Glassworm IOC: {path} sets task.allowAutomaticTasks=true "
+                f"(VS Code will run tasks without prompting — required for the "
+                f"silent folderOpen exploit)"
+            )
+
+    return findings
+
+
 # ---------- registry ----------
 
 @dataclass(frozen=True)
@@ -287,6 +406,7 @@ ALL_DETECTORS: tuple[DetectorSpec, ...] = (
     DetectorSpec("secrets", detect_secrets),
     DetectorSpec("shai-hulud", detect_shai_hulud),
     DetectorSpec("polin-rider", detect_polin_rider),
+    DetectorSpec("glassworm", detect_glassworm),
 )
 
 

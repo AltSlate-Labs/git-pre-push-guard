@@ -15,6 +15,9 @@ machine. It scans the commits being pushed and **blocks the push** if it finds:
   cluster: TRON-blockchain dead-drop C2, Beavertail / InvisibleFerret
   markers, the "payload appended after a legit JSON config" dropper trick,
   and known compromised package@version pairs
+- **Glassworm IOCs** — JavaScript loaders disguised as fonts / images /
+  binary assets (e.g. a `.woff2` whose bytes are obfuscated JS) plus the
+  hidden VS Code task that auto-runs them on `folderOpen`
 
 ## Install
 
@@ -145,6 +148,30 @@ owners compromised per public reporting). It flags:
 Sources: [OpenSourceMalware/PolinRider dossier](https://github.com/OpenSourceMalware/PolinRider),
 [Apache Superset issue #39299](https://github.com/apache/superset/issues/39299),
 [Polinrider + Glassworm post-mortem (Nocturnalknight)](https://nocturnalknight.co/the-polinrider-and-glassworm-supply-chain-offensive-a-forensic-post-mortem/).
+
+## Glassworm detection details
+
+Glassworm hides its loader inside a binary asset file (a "font", an image,
+a `.wasm`, etc.) and triggers it via a hidden VS Code task that auto-runs
+on `folderOpen`. The `glassworm` detector flags:
+
+- **Disguised assets** — a file whose extension is `.woff`, `.woff2`,
+  `.ttf`, `.otf`, `.png`, `.jpg`, `.gif`, `.webp`, `.ico`, `.wasm`, etc.
+  whose bytes are not the expected magic bytes for that format and which
+  look like JavaScript (mostly ASCII, contains `require` / `eval` /
+  `child_process` / `process.env` / `Buffer.from` / etc.). Leading
+  whitespace padding (a Glassworm signature) is stripped before checking.
+- **`.vscode/tasks.json`** that runs `node` against any file in
+  `public/fonts/`, `assets/`, `static/`, `images/`, `img/`, `fonts/` —
+  the loader-trigger pattern
+- **`.vscode/tasks.json`** that defines a task with both
+  `"runOn": "folderOpen"` and `"hide": true` — silent auto-execution at
+  project open
+- **`.vscode/settings.json`** with `"task.allowAutomaticTasks": true` —
+  the setting Glassworm needs so VS Code doesn't ask before running
+
+Sources: [Glassworm Returns — aikido.dev (Mar 2026)](https://www.aikido.dev/blog/glassworm-returns-unicode-attack-github-npm-vscode),
+[Glassworm Hides Malware in Invisible Unicode — winbuzzer (Mar 2026)](https://winbuzzer.com/2026/03/16/glassworm-invisible-unicode-supply-chain-attack-github-npm-vscode-xcxwbn/).
 
 ## Development
 
