@@ -7,12 +7,16 @@ from pathlib import Path
 
 from . import __version__
 from .detectors import ALL_DETECTORS, run_all
-from .hook import run as run_hook
+from .hook import run as run_hook, run_range as run_hook_range
 from .installer import DEFAULT_HOOKS_DIR, install, uninstall
 
 
 def _cmd_hook(_args: argparse.Namespace) -> int:
     return run_hook()
+
+
+def _cmd_scan_range(args: argparse.Namespace) -> int:
+    return run_hook_range(args.base, args.head)
 
 
 def _cmd_install(args: argparse.Namespace) -> int:
@@ -85,6 +89,14 @@ def main(argv: list[str] | None = None) -> int:
 
     p_list = sub.add_parser("detectors", help="List enabled detectors.")
     p_list.set_defaults(func=_cmd_list_detectors)
+
+    p_range = sub.add_parser(
+        "scan-range",
+        help="Scan commits in BASE..HEAD (use in CI on pull requests).",
+    )
+    p_range.add_argument("--base", required=True, help="Base ref or SHA (e.g. origin/main).")
+    p_range.add_argument("--head", required=True, help="Head ref or SHA (the PR tip).")
+    p_range.set_defaults(func=_cmd_scan_range)
 
     args = parser.parse_args(argv)
     return args.func(args)

@@ -84,10 +84,36 @@ git-pre-push-guard uninstall --local      # current repo
 ## Other commands
 
 ```sh
-git-pre-push-guard scan path/to/file ...  # ad-hoc scan, useful for testing
-git-pre-push-guard detectors              # list active detectors
+git-pre-push-guard scan path/to/file ...                # ad-hoc scan, useful for testing
+git-pre-push-guard scan-range --base BASE --head HEAD   # scan commits in a range (used in CI)
+git-pre-push-guard detectors                            # list active detectors
 git-pre-push-guard --version
 ```
+
+## GitHub Actions (PR check)
+
+The same scanner can run as a required PR check. Add the reusable composite
+action to a workflow in your repo — it picks up the PR's base/head refs
+automatically:
+
+```yaml
+# .github/workflows/pr-guard.yml
+name: pr-guard
+on:
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: AltSlate-Labs/git-pre-push-guard@main
+```
+
+Pin `@main` to a release tag (e.g. `@v0.3.1`) once you want a stable surface.
 
 ## How it works
 

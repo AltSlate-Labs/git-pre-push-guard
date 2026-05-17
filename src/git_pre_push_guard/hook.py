@@ -104,6 +104,60 @@ def _read_blob(blob_sha: str, max_bytes: int = 16 * 1024 * 1024) -> bytes:
     return data[:max_bytes]
 
 
+def _scan_commits(commits: list[str]) -> tuple[list[str], int]:
+    """Scan every blob introduced by the given commits; return (findings, blobs_scanned)."""
+    findings: list[str] = []
+    scanned_blobs = 0
+    for path, blob_sha in _changed_blobs(commits):
+        try:
+            blob = _read_blob(blob_sha)
+        except RuntimeError:
+            continue
+        scanned_blobs += 1
+        findings.extend(run_all(path, blob))
+    return findings, scanned_blobs
+
+
+def _report(findings: list[str], scanned_blobs: int, *, mode: str) -> int:
+    if findings:
+        sys.stderr.write("\n")
+        sys.stderr.write(f"git-pre-push-guard: BLOCKED — {mode} refused.\n")
+        sys.stderr.write(f"  Scanned {scanned_blobs} blob(s); found {len(findings)} issue(s):\n\n")
+        for f in findings:
+            sys.stderr.write(f"  - {f}\n")
+        if mode == "push":
+            sys.stderr.write(
+                "\nIf you are certain this is safe, bypass with:\n"
+                "  GPPG_SKIP=1 git push ...\n"
+                "or:\n"
+                "  git push --no-verify ...\n\n"
+            )
+        else:
+            sys.stderr.write("\n")
+        return 1
+    if scanned_blobs:
+        print(f"git-pre-push-guard: ok ({scanned_blobs} blob(s) scanned)", file=sys.stderr)
+    return 0
+
+
+def run_range(base: str, head: str) -> int:
+    """Scan commits in base..head. Used by CI on pull requests."""
+    if os.environ.get("GPPG_SKIP") == "1":
+        print("git-pre-push-guard: skipped (GPPG_SKIP=1)", file=sys.stderr)
+        return 0
+    try:
+        out = _git("rev-list", f"{base}..{head}", check=False).strip()
+    except RuntimeError as e:
+        print(f"git-pre-push-guard: {e}", file=sys.stderr)
+        return 1
+    commits = out.splitlines() if out else []
+    if not commits:
+        print(f"git-pre-push-guard: no commits in {base}..{head}", file=sys.stderr)
+        return 0
+    findings, scanned_blobs = _scan_commits(commits)
+    return _report(findings, scanned_blobs, mode="pull request")
+
+
 def run() -> int:
     if os.environ.get("GPPG_SKIP") == "1":
         print("git-pre-push-guard: skipped (GPPG_SKIP=1)", file=sys.stderr)
@@ -127,28 +181,8 @@ def run() -> int:
         if not commits:
             continue
 
-        for path, blob_sha in _changed_blobs(commits):
-            try:
-                blob = _read_blob(blob_sha)
-            except RuntimeError:
-                continue
-            scanned_blobs += 1
-            findings.extend(run_all(path, blob))
+        f, b = _scan_commits(commits)
+        findings.extend(f)
+        scanned_blobs += b
 
-    if findings:
-        sys.stderr.write("\n")
-        sys.stderr.write("git-pre-push-guard: BLOCKED — push refused.\n")
-        sys.stderr.write(f"  Scanned {scanned_blobs} blob(s); found {len(findings)} issue(s):\n\n")
-        for f in findings:
-            sys.stderr.write(f"  - {f}\n")
-        sys.stderr.write(
-            "\nIf you are certain this is safe, bypass with:\n"
-            "  GPPG_SKIP=1 git push ...\n"
-            "or:\n"
-            "  git push --no-verify ...\n\n"
-        )
-        return 1
-
-    if scanned_blobs:
-        print(f"git-pre-push-guard: ok ({scanned_blobs} blob(s) scanned)", file=sys.stderr)
-    return 0
+    return _report(findings, scanned_blobs, mode="push")
