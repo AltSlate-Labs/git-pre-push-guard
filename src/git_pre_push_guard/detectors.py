@@ -392,6 +392,127 @@ def detect_glassworm(path: str, blob: bytes) -> list[Finding]:
     return findings
 
 
+# ---------- EtherHiding / TronTraitor (appended JS payload in source configs) ----------
+#
+# Same family as PolinRider in technique (blockchain-RPC dead-drop C2) but the
+# payload is appended to a JS/TS source file (vite.config.js, webpack.config.js,
+# next.config.js, …) rather than a JSON config. The legitimate code is followed
+# by a long whitespace run (hundreds of spaces, all on one physical line so it
+# scrolls off the editor) and then an obfuscated loader. The loader typically:
+#   - reassigns global['require']=require / global['module']=module so
+#     dynamically-built Function bodies can reach Node primitives,
+#   - uses a permutation deobfuscator (String.fromCharCode(127) + chained
+#     .split().join() permutations) to materialise a payload string,
+#   - eval's the payload via Function(...)(...),
+#   - fetches stage-2 code from public blockchain RPC endpoints
+#     (api.trongrid.io, fullnode.mainnet.aptoslabs.com, mainnet.infura.io, …),
+#   - XOR-decodes and eval's the response on a timer,
+#   - spawns a detached child_process with stdio:'ignore' and windowsHide:true
+#     so the C2 loop outlives the parent build process.
+#
+# Caught in unscammy-frontend May 2026 (vite.config.js, commit 5767ba4 → 514b628).
+# Sources: in-house incident; the EtherHiding pattern was first publicly
+# documented by Google TAG (Oct 2023) and has since been reused by multiple
+# DPRK and Russian-speaking clusters.
+
+JS_SOURCE_EXTS = {"js", "mjs", "cjs", "ts", "tsx", "jsx"}
+
+LONG_WHITESPACE_IN_CODE = re.compile(
+    rb"\S.{0,5}( {200,}).{0,5}\S",
+)
+
+GLOBAL_REQUIRE_REASSIGN = re.compile(
+    rb"""global\s*\[\s*['"]require['"]\s*\]\s*=\s*require\b""",
+)
+GLOBAL_MODULE_REASSIGN = re.compile(
+    rb"""global\s*\[\s*['"]module['"]\s*\]\s*=\s*module\b""",
+)
+
+# child_process.spawn(..., {detached:true, stdio:'ignore', ...}) — the stealth
+# combination that makes the loader survive the parent.
+STEALTH_CHILD_SPAWN = re.compile(
+    rb"child_process[\s\S]{0,200}\bspawn\s*\([\s\S]{0,400}detached\s*:\s*true[\s\S]{0,400}stdio\s*:\s*['\"]ignore['\"]",
+)
+
+BLOCKCHAIN_RPC_PATTERNS: list[tuple[str, re.Pattern[bytes]]] = [
+    ("Aptos mainnet RPC", re.compile(rb"fullnode\.mainnet\.aptoslabs\.com")),
+    ("Ethereum/Polygon Infura RPC", re.compile(rb"\b(?:mainnet|polygon-mainnet|arbitrum-mainnet)\.infura\.io\b")),
+    ("Cloudflare-eth RPC", re.compile(rb"cloudflare-eth\.com")),
+    ("Public Solana mainnet RPC", re.compile(rb"api\.mainnet-beta\.solana\.com")),
+    # TRON endpoints are already covered by the PolinRider detector.
+]
+
+# Permutation-deobfuscator fingerprint: the obfuscator family used by
+# EtherHiding loaders builds an array of chars, permutes it with two big
+# index calculations, and re-joins with String.fromCharCode(127) as a sentinel.
+# A blob that contains both String.fromCharCode(127) and 3+ chained
+# .split(...).join(...) calls is a near-perfect signature.
+PERM_SENTINEL = re.compile(rb"String\.fromCharCode\(\s*127\s*\)")
+PERM_SPLIT_JOIN = re.compile(rb"\.split\([^)]*\)\.join\(")
+
+
+def detect_etherhiding(path: str, blob: bytes) -> list[Finding]:
+    findings: list[Finding] = []
+    base = path.rsplit("/", 1)[-1]
+    ext = base.rsplit(".", 1)[1].lower() if "." in base else ""
+
+    is_js_source = ext in JS_SOURCE_EXTS
+
+    # 1. The headline signal: a long run of inline whitespace inside a JS
+    # source line, with code on both sides. No legitimate formatter does this;
+    # minified bundles strip whitespace rather than insert it.
+    if is_js_source:
+        m = LONG_WHITESPACE_IN_CODE.search(blob)
+        if m:
+            findings.append(
+                f"EtherHiding IOC: {path} contains a {len(m.group(1))}-space gap "
+                f"inside a code line — classic appended-payload obfuscation "
+                f"(the visible code ends; hundreds of spaces scroll the payload "
+                f"off-screen; then more code resumes on the same physical line)"
+            )
+
+    # 2. Globals indirection — required so Function()-eval'd code can reach
+    # `require` / `module`. Vanishingly rare in legitimate source.
+    if GLOBAL_REQUIRE_REASSIGN.search(blob):
+        findings.append(
+            f"EtherHiding IOC: {path} reassigns global['require']=require "
+            f"(needed so a Function()-eval'd payload can call Node APIs)"
+        )
+    if GLOBAL_MODULE_REASSIGN.search(blob):
+        findings.append(
+            f"EtherHiding IOC: {path} reassigns global['module']=module "
+            f"(same loader pattern as above)"
+        )
+
+    # 3. Stealth child_process spawn — detached + stdio:'ignore' is the
+    # combination used to survive the parent build/run and exfil silently.
+    if STEALTH_CHILD_SPAWN.search(blob):
+        findings.append(
+            f"EtherHiding IOC: {path} spawns a detached child_process with "
+            f"stdio:'ignore' — used by C2 loaders to outlive the build"
+        )
+
+    # 4. Blockchain-RPC hostnames in cleartext. Won't catch obfuscated payloads
+    # but adds defence-in-depth if someone forgets to obfuscate one constant.
+    for label, pat in BLOCKCHAIN_RPC_PATTERNS:
+        if pat.search(blob):
+            findings.append(
+                f"EtherHiding IOC: {path} references {label} (blockchain "
+                f"dead-drop C2 endpoint)"
+            )
+
+    # 5. Permutation-deobfuscator fingerprint. Strong signal because the
+    # sentinel char (127) and the chained split/join pattern only co-occur
+    # in this obfuscator family.
+    if PERM_SENTINEL.search(blob) and len(PERM_SPLIT_JOIN.findall(blob)) >= 3:
+        findings.append(
+            f"EtherHiding IOC: {path} contains permutation-deobfuscator "
+            f"fingerprint (String.fromCharCode(127) + chained .split().join())"
+        )
+
+    return findings
+
+
 # ---------- registry ----------
 
 @dataclass(frozen=True)
@@ -407,6 +528,7 @@ ALL_DETECTORS: tuple[DetectorSpec, ...] = (
     DetectorSpec("shai-hulud", detect_shai_hulud),
     DetectorSpec("polin-rider", detect_polin_rider),
     DetectorSpec("glassworm", detect_glassworm),
+    DetectorSpec("etherhiding", detect_etherhiding),
 )
 
 
