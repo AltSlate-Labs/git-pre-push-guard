@@ -18,6 +18,11 @@ machine. It scans the commits being pushed and **blocks the push** if it finds:
 - **Glassworm IOCs** — JavaScript loaders disguised as fonts / images /
   binary assets (e.g. a `.woff2` whose bytes are obfuscated JS) plus the
   hidden VS Code task that auto-runs them on `folderOpen`
+- **EtherHiding / TronTraitor IOCs** — obfuscated JS payload appended to a
+  legitimate `.js` / `.ts` config file (vite, webpack, next, …) after
+  hundreds of inline spaces, that reassigns `global['require']` and
+  fetches stage-2 code from a public blockchain RPC endpoint
+  (TRON / Aptos / Ethereum / Solana) as a dead-drop C2
 
 ## Install
 
@@ -198,6 +203,35 @@ on `folderOpen`. The `glassworm` detector flags:
 
 Sources: [Glassworm Returns — aikido.dev (Mar 2026)](https://www.aikido.dev/blog/glassworm-returns-unicode-attack-github-npm-vscode),
 [Glassworm Hides Malware in Invisible Unicode — winbuzzer (Mar 2026)](https://winbuzzer.com/2026/03/16/glassworm-invisible-unicode-supply-chain-attack-github-npm-vscode-xcxwbn/).
+
+## EtherHiding / TronTraitor detection details
+
+Same blockchain-dead-drop family as PolinRider, but the payload is appended
+to a JS/TS source file (not a JSON config). The legit code is followed by a
+long whitespace run — hundreds of spaces on one physical line so the payload
+scrolls off-screen in most editors — then an obfuscated loader takes over.
+The loader builds a payload string via a permutation deobfuscator, eval's it
+via `Function(...)(...)`, fetches stage-2 code from a public blockchain RPC,
+and spawns a detached child process to keep the C2 loop alive.
+
+The `etherhiding` detector fires on:
+
+- A `.js` / `.mjs` / `.cjs` / `.ts` / `.tsx` / `.jsx` file whose contents
+  include a run of 200+ consecutive inline spaces with code on both sides
+  (the hide-the-payload-on-one-line trick).
+- `global['require']=require` or `global['module']=module` reassignment.
+- A `child_process.spawn(..., { detached: true, stdio: 'ignore', ... })`
+  call — used to keep the loader running after the build process exits.
+- Cleartext references to public blockchain RPCs used as dead-drop C2:
+  `fullnode.mainnet.aptoslabs.com`, `*.infura.io`, `cloudflare-eth.com`,
+  `api.mainnet-beta.solana.com`. TRON endpoints are covered by the
+  PolinRider detector.
+- The permutation-deobfuscator fingerprint: `String.fromCharCode(127)`
+  appearing in the same blob as 3+ chained `.split(...).join(...)` calls
+  — that combination is unique to this obfuscator family.
+
+Caught in production (May 2026) in a `vite.config.js` payload that hung
+every CI build for ~15 minutes by spawning detached `node` C2 processes.
 
 ## Development
 
